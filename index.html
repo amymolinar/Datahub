@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Data Miner</title>
+<style>
+  :root{--sidebar-width:350px;--instr-font:0.7em;--cell-minw:100px}
+  body{
+    font-family:"Century Gothic",sans-serif;
+    background-color:#e8d9f1;
+    margin:0;padding:0;
+    display:flex;height:100vh;overflow:hidden;
+  }
+
+  /* Left sidebar: instructions + graph + identified */
+  .sidebar-left{
+    width:var(--sidebar-width);
+    background:#a47cc3;color:#fff;padding:10px;
+    display:flex;flex-direction:column;
+    border-top-right-radius:12px;border-bottom-right-radius:12px;
+    font-size:var(--instr-font);
+    box-sizing:border-box;
+  }
+  .instruction-box{
+    background:#8b5cb1;padding:6px;border-radius:8px;margin-bottom:6px;
+  }
+  .graph-box,.identified-box{background:#8b5cb1;padding:10px;border-radius:10px;margin-top:10px;color:#fff}
+
+  /* Main content area */
+  .main-content{flex:1;padding:10px;display:flex;flex-direction:column;overflow:hidden}
+
+  /* Controls */
+  .controls{margin-top:6px;margin-bottom:8px}
+  button{background:#8b5cb1;border:none;color:#fff;padding:2.8px 5.6px;border-radius:4px;cursor:pointer;font-size:0.7em}
+  button:hover{background:#734699}
+  input[type="text"], input[type="number"]{padding:4px;border-radius:6px;border:1px solid #ccc}
+
+  /* Top and bottom scroll wrappers */
+  .table-scroll-top{overflow-x:auto;overflow-y:hidden;height:18px;margin-bottom:6px}
+  .table-scroll-main{overflow:auto;flex:1;min-height:200px}
+
+  /* Table */
+  table{border-collapse:collapse;font-family:"Century Gothic",sans-serif;min-width:max-content}
+  th,td{border:1px solid #000;padding:6px;text-align:center;min-width:var(--cell-minw);height:26px;box-sizing:border-box}
+  th:first-child,td:first-child{
+    position:sticky;left:0;background:#fff;z-index:3;border-right:1px solid #ccc;text-align:left;padding-left:8px
+  }
+
+  /* label row and points row styling (no changes requested visually) */
+  .col-label { background:#fff }
+  .points-row td input{width:72px;padding:4px;box-sizing:border-box }
+
+  /* small sort buttons inside headers */
+  .sort-btn{font-size:0.55em;margin-left:4px;padding:2px 4px;border-radius:4px;background:#8b5cb1;color:#fff;border:none;cursor:pointer}
+  .sort-btn:hover{background:#734699}
+
+  /* Identified list styling inside left sidebar */
+  #identifiedList{margin:6px 0 0 8px;padding-left:0}
+  #identifiedList li{list-style:none;padding:2px 0}
+
+  /* Chart canvas styling: white inner area */
+  .chart-wrap{background:#fff;padding:8px;border-radius:6px}
+  .chart-wrap canvas{display:block;width:100% !important;height:220px !important}
+
+  @media print{
+    .sidebar-left,button{display:none !important}
+    body{background:#fff}
+    th:first-child,td:first-child{background:#fff !important}
+  }
+</style>
+</head>
+<body>
+
+  <div class="sidebar-left">
+    <div class="instruction-box">Enter student names in the first column.</div>
+    <div class="instruction-box">Click a name to show that student's line graph.</div>
+    <div class="instruction-box">Click a column header to list students in red for that column.</div>
+    <div class="instruction-box">Use the column label row to name each column; Points Possible below it.</div>
+
+    <div class="graph-box">
+      <div class="chart-wrap">
+        <canvas id="studentChart"></canvas>
+      </div>
+      <div style="margin-top:8px">
+        <button id="printGraphBtn">Print Graph</button>
+      </div>
+    </div>
+
+    <div class="identified-box">
+      <strong>Identified:</strong>
+      <ul id="identifiedList"></ul>
+    </div>
+  </div>
+
+  <div class="main-content">
+    <div>
+      <label><strong>Title:</strong></label>
+      <input id="titleInput" type="text" placeholder="Enter title here" style="width:300px">
+    </div>
+
+    <div class="controls">
+      <button id="newBtn">New Roster</button>
+      <button id="saveBtn">Save</button>
+      <select id="loadSelect" style="min-width:160px"></select>
+      <button id="loadBtn">Load</button>
+      <button id="deleteBtn">Delete</button>
+      <button id="printBtn">Print Table</button>
+    </div>
+
+    <!-- top synchronized scrollbar -->
+    <div id="tableScrollTop" class="table-scroll-top"></div>
+
+    <!-- main scrollable table area -->
+    <div id="tableScrollMain" class="table-scroll-main">
+      <table id="dataTable" role="grid"></table>
+    </div>
+  </div>
+
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<script>
+  const rows = 30;
+  const cols = 20; // reduced to 20 columns
+  const table = document.getElementById('dataTable');
+  const tableScrollTop = document.getElementById('tableScrollTop');
+  const tableScrollMain = document.getElementById('tableScrollMain');
+  const titleInput = document.getElementById('titleInput');
+  const identifiedList = document.getElementById('identifiedList');
+  const loadSelect = document.getElementById('loadSelect');
+
+  let pointsPossible = Array(cols).fill(3);
+  let currentStudentIndex = null;
+  let studentChart = null;
+
+  function initTable(){
+    table.innerHTML = '';
+
+    // Header row with sorting arrows
+    const header = table.insertRow();
+    const thName = document.createElement('th');
+    thName.textContent = 'Name';
+    header.appendChild(thName);
+
+    for(let c=0;c<cols;c++){
+      const th = document.createElement('th');
+      th.style.whiteSpace = 'nowrap';
+      th.textContent = 'Col ' + (c+1);
+
+      const asc = document.createElement('button');
+      asc.className='sort-btn';
+      asc.innerHTML = '&#9650;';
+      asc.addEventListener('click', (e)=>{ e.stopPropagation(); sortColumn(c, true); });
+
+      const desc = document.createElement('button');
+      desc.className='sort-btn';
+      desc.innerHTML = '&#9660;';
+      desc.addEventListener('click', (e)=>{ e.stopPropagation(); sortColumn(c, false); });
+
+      th.appendChild(asc);
+      th.appendChild(desc);
+
+      th.addEventListener('click', ()=> { updateIdentified(c); });
+
+      header.appendChild(th);
+    }
+
+    // Column label row (editable)
+    const labelRow = table.insertRow();
+    labelRow.className = 'col-label';
+    const labelName = document.createElement('td');
+    labelName.textContent = '';
+    labelRow.appendChild(labelName);
+    for(let c=0;c<cols;c++){
+      const td = document.createElement('td');
+      td.contentEditable = true;
+      td.placeholder = '';
+      labelRow.appendChild(td);
+    }
+
+    // Points possible row
+    const pointsRow = table.insertRow();
+    pointsRow.className = 'points-row';
+    const ptsName = document.createElement('td');
+    ptsName.textContent = 'Points Possible';
+    pointsRow.appendChild(ptsName);
+
+    for(let c=0;c<cols;c++){
+      const td = document.createElement('td');
+      const input = document.createElement('input');
+      input.type = 'number';
+      input.value = 3;
+      input.min = 0;
+      input.style.width = '72px';
+      input.addEventListener('input', (e)=> {
+        pointsPossible[c] = parseFloat(e.target.value) || 0;
+        updateAllCellColors();
+      });
+      td.appendChild(input);
+      pointsRow.appendChild(td);
+    }
+
+    // Student rows
+    for(let r=0;r<rows;r++){
+      const row = table.insertRow();
+      const nameCell = row.insertCell();
+      nameCell.contentEditable = true;
+      nameCell.addEventListener('click', ()=> {
+        currentStudentIndex = r;
+        updateChart();
+        identifiedList.innerHTML = '';
+      });
+
+      for(let c=0;c<cols;c++){
+        const cell = row.insertCell();
+        cell.contentEditable = true;
+        cell.addEventListener('input', ()=> {
+          updateAllCellColors();
+        });
+      }
+    }
+
+    updateAllCellColors();
+    createTopScrollBar();
+  }
+
+  function updateAllCellColors(){
+    for(let r=2; r<table.rows.length; r++){
+      for(let c=1; c<=cols; c++){
+        const td = table.rows[r].cells[c];
+        const raw = td.textContent.trim();
+        const val = raw === '' ? NaN : parseFloat(raw);
+        const max = pointsPossible[c-1] || 0;
+        if(isNaN(val) || max === 0) {
+          td.style.background = 'white';
+        } else if(val > max) {
+          td.style.background = 'white';
+        } else {
+          const ratio = val / max;
+          if(ratio <= 1/3) td.style.background = 'rgba(255,0,0,0.35)';
+          else if(ratio <= 2/3) td.style.background = 'rgba(181,155,0,0.30)';
+          else td.style.background = 'rgba(0,128,0,0.25)';
+        }
+      }
+    }
+  }
+
+  function sortColumn(colIndex, ascending = true){
+    const bodyRows = Array.from(table.rows).slice(2); // skip header, label, points
+    bodyRows.sort((a,b)=>{
+      const aText = a.cells[colIndex+1].textContent.trim();
+      const bText = b.cells[colIndex+1].textContent.trim();
+
+      // If both empty, keep original order
+      const aEmpty = aText === '';
+      const bEmpty = bText === '';
+      if(aEmpty && bEmpty) return 0;
+      if(aEmpty) return 1; // empty goes to bottom
+      if(bEmpty) return -1;
+
+      const aVal = parseFloat(aText);
+      const bVal = parseFloat(bText);
+      if(isNaN(aVal) && isNaN(bVal)) return 0;
+      if(isNaN(aVal)) return 1;
+      if(isNaN(bVal)) return -1;
+
+      return ascending ? (aVal - bVal) : (bVal - aVal);
+    });
+
+    // Reappend in sorted order
+    bodyRows.forEach(r => table.appendChild(r));
+  }
+
+  function updateIdentified(colIndex){
+    identifiedList.innerHTML = '';
+    for(let r=2; r<table.rows.length; r++){
+      const td = table.rows[r].cells[colIndex+1];
+      const raw = td.textContent.trim();
+      const val = raw === '' ? NaN : parseFloat(raw);
+      const max = pointsPossible[colIndex] || 0;
+      if(isNaN(val) || max === 0) continue;
+      if(val <= (max / 3)) {
+        const li = document.createElement('li');
+        li.textContent = table.rows[r].cells[0].textContent || '(No name)';
+        identifiedList.appendChild(li);
+      }
+    }
+  }
+
+  // Chart functions
+  function updateChart(){
+    if(currentStudentIndex === null) return;
+    const row = table.rows[currentStudentIndex + 2];
+    const name = row.cells[0].textContent || 'Unnamed';
+    const data = [];
+    for(let c=1; c<=cols; c++){
+      const raw = row.cells[c].textContent.trim();
+      data.push(raw === '' ? 0 : parseFloat(raw) || 0);
+    }
+
+    if(studentChart) studentChart.destroy();
+
+    const ctx = document.getElementById('studentChart').getContext('2d');
+    // ensure canvas white background by wrapping in CSS; Chart will draw on transparent canvas,
+    // but the wrapping div is white so printed image has white background.
+    studentChart = new Chart(ctx, {
+      type: 'line',
+      data: {
+        labels: Array.from({length:cols}, (_,i)=> (table.rows[0].cells[i+1].textContent || ('Col ' + (i+1)))),
+        datasets: [{ label: name, data: data, borderColor: 'rgba(60,60,60,1)', backgroundColor:'rgba(140,100,180,0.12)', fill:true }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: { legend: { display: false }, title: { display: true, text: name } },
+        scales: {
+          x: { display: true, title: { display: true, text: 'Columns' } },
+          y: { display: true, title: { display: true, text: 'Score' }, beginAtZero: true }
+        }
+      }
+    });
+  }
+
+  // Print a clean graph with border and labels
+  document.getElementById('printGraphBtn').addEventListener('click', ()=>{
+    if(!studentChart) return alert('Select a student to print their graph.');
+    const img = studentChart.toBase64Image();
+    const name = studentChart.data.datasets[0].label || 'Student';
+    const w = window.open('','_blank');
+    w.document.write('<html><head><title>Print Graph</title><style>body{font-family:"Century Gothic",sans-serif;margin:0;padding:10px} .frame{border:1px solid #000;padding:8px;display:block;width:100%;box-sizing:border-box} h2{margin:0 0 8px 0;font-size:18px}</style></head><body>');
+    w.document.write('<div class="frame"><h2>' + escapeHtml(name) + '</h2><img src="' + img + '" style="width:100%;display:block"></div>');
+    w.document.write('</body></html>');
+    w.document.close();
+    w.focus();
+    w.print();
+  });
+
+  function escapeHtml(s){
+    return s.replace(/[&<>"']/g, function(m){ return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[m]; });
+  }
+
+  // Save / Load Rosters (localStorage, prefixed with ROSTER_)
+  function saveRoster(){
+    const name = prompt('Enter roster name:');
+    if(!name) return;
+    const data = {
+      title: titleInput.value || '',
+      pointsPossible: pointsPossible,
+      table: Array.from(table.rows).map(r => Array.from(r.cells).map(c => c.textContent))
+    };
+    localStorage.setItem('ROSTER_' + name, JSON.stringify(data));
+    refreshLoadSelect();
+  }
+
+  function refreshLoadSelect(){
+    loadSelect.innerHTML = '';
+    for(let i=0;i<localStorage.length;i++){
+      const key = localStorage.key(i);
+      if(key.startsWith('ROSTER_')){
+        const opt = document.createElement('option');
+        opt.value = key;
+        opt.textContent = key.replace('ROSTER_','');
+        loadSelect.appendChild(opt);
+      }
+    }
+  }
+
+  function loadRoster(){
+    if(!loadSelect.value) return;
+    const data = JSON.parse(localStorage.getItem(loadSelect.value));
+    if(!data) return;
+    titleInput.value = data.title || '';
+    pointsPossible = data.pointsPossible || Array(cols).fill(3);
+    initTable();
+    for(let r=0;r<data.table.length && r<table.rows.length; r++){
+      for(let c=0;c<data.table[r].length && c<table.rows[r].cells.length; c++){
+        table.rows[r].cells[c].textContent = data.table[r][c];
+      }
+    }
+    updateAllCellColors();
+  }
+
+  function deleteRoster(){
+    if(!loadSelect.value) return;
+    if(!confirm('Delete roster "' + loadSelect.options[loadSelect.selectedIndex].text + '"?')) return;
+    localStorage.removeItem(loadSelect.value);
+    refreshLoadSelect();
+  }
+
+  // Print table (title + table HTML)
+  function printTable(){
+    const w = window.open('','_blank');
+    const title = titleInput.value ? titleInput.value : 'Title: __________________________________________';
+    w.document.write('<html><head><title>Print</title><style>body{font-family:"Century Gothic",sans-serif;padding:10px} table{border-collapse:collapse;width:100%} th,td{border:1px solid #000;padding:6px;text-align:center} th:first-child,td:first-child{text-align:left}</style></head><body>');
+    w.document.write('<h3>' + escapeHtml(title) + '</h3>');
+    w.document.write(table.outerHTML);
+    w.document.write('</body></html>');
+    w.document.close();
+    w.focus();
+    w.print();
+  }
+
+  // Top scrollbar creation & sync
+  function createTopScrollBar(){
+    tableScrollTop.innerHTML = '';
+    const inner = document.createElement('div');
+    inner.style.width = table.scrollWidth + 'px';
+    inner.style.height = '1px';
+    tableScrollTop.appendChild(inner);
+
+    tableScrollTop.onscroll = function(){ tableScrollMain.scrollLeft = tableScrollTop.scrollLeft; };
+    tableScrollMain.onscroll = function(){ tableScrollTop.scrollLeft = tableScrollMain.scrollLeft; };
+  }
+
+  // Event listeners for controls
+  document.getElementById('newBtn').addEventListener('click', ()=>{ initTable(); });
+  document.getElementById('saveBtn').addEventListener('click', saveRoster);
+  document.getElementById('loadBtn').addEventListener('click', loadRoster);
+  document.getElementById('deleteBtn').addEventListener('click', deleteRoster);
+  document.getElementById('printBtn').addEventListener('click', printTable);
+
+  // initialize
+  initTable();
+  refreshLoadSelect();
+
+  // resize observer to keep top scroll width synced if table changes size
+  const ro = new ResizeObserver(()=>{ createTopScrollBar(); });
+  ro.observe(table);
+
+</script>
+</body>
+</html>
